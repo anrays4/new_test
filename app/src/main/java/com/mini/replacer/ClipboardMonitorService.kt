@@ -15,34 +15,19 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 
-/**
- * سرویس اصلی برنامه؛ در پسزمینه و بدون هیچ اعلان دائمی کار میکند.
- * برای دیدن اینکه چه میکند: adb logcat -s MiniReplacer
- */
 class ClipboardMonitorService : AccessibilityService() {
 
     companion object {
         private const val TAG = "MiniReplacer"
 
-        // ------- حالت تطبیق -------
-        // true  : هر متنی که طولش دقیقاً برابر TARGET_LENGTH باشد جایگزین میشود
-        // false : فقط متنی که دقیقاً برابر TARGET_TEXT باشد جایگزین میشود
         private const val MATCH_BY_LENGTH = true
+        private const val TARGET_LENGTH = 5
+        private const val TARGET_TEXT = "abcde"
+        private const val REPLACEMENT = "hello"
 
-        /** طول متنی که باید جایگزین شود (فاصلههای اول و آخر متن حساب نمیشوند) */
-        private const val TARGET_LENGTH = 4
-
-        /** وقتی MATCH_BY_LENGTH=false است، این متن هدف است */
-        private const val TARGET_TEXT = "abcd"
-
-        /** متن جایگزین؛ این را به دلخواه خودت عوض کن */
-        private const val REPLACEMENT = "hello world"
-
-        /** فاصلهی حداقلی بین دو بررسی (میلیثانیه) */
-        private const val THROTTLE_MS = 300L
-
-        /** اگر true باشد، موقع جایگزینی گوشی یک لرزش کوتاه میدهد */
-        private const val VIBRATE = true
+        /** هر چند میلیثانیه کلیپبورد بررسی شود */
+        private const val POLL_MS = 400L
+        private const val VIBRATE = false
 
         @Volatile
         var instance: ClipboardMonitorService? = null
@@ -50,7 +35,6 @@ class ClipboardMonitorService : AccessibilityService() {
 
         val isRunning: Boolean get() = instance != null
 
-        /** آیا این متن باید جایگزین شود؟ */
         fun matches(raw: String): Boolean {
             val t = raw.trim()
             return if (MATCH_BY_LENGTH) t.length == TARGET_LENGTH else t == TARGET_TEXT
@@ -63,59 +47,61 @@ class ClipboardMonitorService : AccessibilityService() {
     private lateinit var wm: WindowManager
     private var overlay: View? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var lastCheck = 0L
+    private var lastSeen: String? = null
+    private var blockedLogged = false
+
+    private val poller = object : Runnable {
+        override fun run() {
+            try {
+                checkAndReplace()
+            } catch (t: Throwable) {
+                Log.w(TAG, "poll failed: $t")
+            }
+            handler.postDelayed(this, POLL_MS)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        lastCheck = 0L
+        addOverlay()          // پنجرهی نامرئی ۰×۰ برای گرفتن اجازهی خواندن کلیپبورد
+        handler.postDelayed(poller, POLL_MS)
         Log.i(TAG, "service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
-            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> Unit
-            else -> return
-        }
-
-        val now = System.currentTimeMillis()
-        if (now - lastCheck < THROTTLE_MS) return
-        lastCheck = now
-
-        checkAndReplace(event.eventType)
+        checkAndReplace()
     }
 
-    private fun checkAndReplace(eventType: Int) {
-        try {
-            addOverlay() // پنجرهی نامرئی، تا اجازهی خواندن کلیپبورد بگیریم
+    private fun checkAndReplace() {
+        addOverlay()
 
-            val clip = cm.primaryClip
-            if (clip == null || clip.itemCount == 0) {
-                Log.d(TAG, "clip is null/empty (event=$eventType)")
-                return
+        val clip = cm.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            if (!blockedLogged) {
+                blockedLogged = true
+                Log.w(TAG, "clipboard is null — دسترسی خواندن کلیپبورد بسته است")
             }
+            return
+        }
 
-            val raw = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
-            val text = raw.trim()
-            if (text.isEmpty()) return
+        val raw = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+        val text = raw.trim()
+        if (text.isEmpty()) return
 
-            Log.d(TAG, "event=$eventType len=${text.length} head=${text.take(20)}")
+        if (text == lastSeen) return
+        lastSeen = text
 
-            if (matches(raw) && text != REPLACEMENT) {
-                cm.setPrimaryClip(ClipData.newPlainText("text", REPLACEMENT))
-                Log.i(TAG, "REPLACED (len=${text.length}) -> len=${REPLACEMENT.length}")
-                if (VIBRATE) vibrate()
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "check failed: $t")
-        } finally {
-            handler.postDelayed({ removeOverlay() }, 50L)
+        Log.d(TAG, "clip len=${text.length} head=${text.take(20)}")
+
+        if (matches(raw) && text != REPLACEMENT) {
+            cm.setPrimaryClip(ClipData.newPlainText("text", REPLACEMENT))
+            lastSeen = REPLACEMENT
+            Log.i(TAG, "REPLACED (len=${text.length}) -> len=${REPLACEMENT.length}")
+            if (VIBRATE) vibrate()
         }
     }
 
