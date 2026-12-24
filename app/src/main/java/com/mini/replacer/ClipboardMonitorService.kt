@@ -30,7 +30,7 @@ class ClipboardMonitorService : AccessibilityService() {
         private const val MATCH_BY_LENGTH = true
 
         /** طول متنی که باید جایگزین شود (فاصلههای اول و آخر متن حساب نمیشوند) */
-        private const val TARGET_LENGTH = 32
+        private const val TARGET_LENGTH = 4
 
         /** وقتی MATCH_BY_LENGTH=false است، این متن هدف است */
         private const val TARGET_TEXT = "abcd"
