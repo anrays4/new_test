@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -16,38 +17,46 @@ import android.view.accessibility.AccessibilityEvent
 
 /**
  * سرویس اصلی برنامه؛ در پسزمینه و بدون هیچ اعلان دائمی کار میکند.
- *
- * چرا «سرویس دسترسیپذیری»؟
- * اندروید ۱۰ به بعد به اپهای معمولی اجازهی خواندن کلیپبورد در پسزمینه را نمیدهد.
- * اما سرویس دسترسیپذیری اگر یک پنجرهی نامرئی ۰×۰ از نوع
- * TYPE_ACCESSIBILITY_OVERLAY باز کند، اجازهی خواندن کلیپبورد را میگیرد.
- * نوشتن در کلیپبورد همیشه آزاد است.
- *
- * منطق: هر بار که کلیپبورد عوض شد، متن را میخوانیم؛ اگر طولش دقیقاً ۳۲ کاراکتر بود،
- * آن را با متن جایگزین (REPLACEMENT) عوض میکنیم تا وقتی کاربر Paste میزند، متن جدید بیاید.
+ * برای دیدن اینکه چه میکند: adb logcat -s MiniReplacer
  */
 class ClipboardMonitorService : AccessibilityService() {
 
     companion object {
-        /** طول متنی که باید جایگزین شود */
+        private const val TAG = "MiniReplacer"
+
+        // ------- حالت تطبیق -------
+        // true  : هر متنی که طولش دقیقاً برابر TARGET_LENGTH باشد جایگزین میشود
+        // false : فقط متنی که دقیقاً برابر TARGET_TEXT باشد جایگزین میشود
+        private const val MATCH_BY_LENGTH = true
+
+        /** طول متنی که باید جایگزین شود (فاصلههای اول و آخر متن حساب نمیشوند) */
         private const val TARGET_LENGTH = 32
 
-        /** متن جایگزین؛ این را به دلخواه خودت عوض کن (اینجا عمداً کلمهی خاصی نیست) */
-        private const val REPLACEMENT = "REPLACE_ME_WITH_YOUR_TEXT"
+        /** وقتی MATCH_BY_LENGTH=false است، این متن هدف است */
+        private const val TARGET_TEXT = "abcd"
 
-        /** فاصلهی حداقلی بین دو بررسی، برای مصرف کمتر باتری (میلیثانیه) */
+        /** متن جایگزین؛ این را به دلخواه خودت عوض کن */
+        private const val REPLACEMENT = "hello world"
+
+        /** فاصلهی حداقلی بین دو بررسی (میلیثانیه) */
         private const val THROTTLE_MS = 300L
 
         /** اگر true باشد، موقع جایگزینی گوشی یک لرزش کوتاه میدهد */
-        private const val VIBRATE = false
+        private const val VIBRATE = true
 
-        /** نمونهی زندهی سرویس، برای استفادهی MainActivity */
         @Volatile
         var instance: ClipboardMonitorService? = null
             private set
 
-        /** آیا سرویس همین حالا فعال است؟ */
         val isRunning: Boolean get() = instance != null
+
+        /** آیا این متن باید جایگزین شود؟ */
+        fun matches(raw: String): Boolean {
+            val t = raw.trim()
+            return if (MATCH_BY_LENGTH) t.length == TARGET_LENGTH else t == TARGET_TEXT
+        }
+
+        fun replacementText(): String = REPLACEMENT
     }
 
     private lateinit var cm: ClipboardManager
@@ -56,22 +65,15 @@ class ClipboardMonitorService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastCheck = 0L
 
-    /** وقتی کاربر سرویس را از تنظیمات گوشی روشن میکند */
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         lastCheck = 0L
+        Log.i(TAG, "service connected")
     }
 
-    /**
-     * فقط سه نوع رویداد را میگیریم؛ اینها معمولاً بلافاصله بعد از «کپی کردن» رخ میدهند:
-     *  - TYPE_VIEW_TEXT_SELECTION_CHANGED : انتخاب متن عوض شد
-     *  - TYPE_NOTIFICATION_STATE_CHANGED  : توست «کپی شد» نمایش داده شد
-     *  - TYPE_WINDOW_STATE_CHANGED        : کاربر بین صفحهها جابهجا شد
-     * بقیهی رویدادها را نادیده میگیریم تا مصرف باتری کم باشد.
-     */
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
@@ -86,26 +88,32 @@ class ClipboardMonitorService : AccessibilityService() {
         if (now - lastCheck < THROTTLE_MS) return
         lastCheck = now
 
-        checkAndReplace()
+        checkAndReplace(event.eventType)
     }
 
-    /** کلیپبورد را میخواند و در صورت نیاز جایگزین میکند */
-    private fun checkAndReplace() {
+    private fun checkAndReplace(eventType: Int) {
         try {
             addOverlay() // پنجرهی نامرئی، تا اجازهی خواندن کلیپبورد بگیریم
 
-            val clip = cm.primaryClip ?: return
-            if (clip.itemCount == 0) return
+            val clip = cm.primaryClip
+            if (clip == null || clip.itemCount == 0) {
+                Log.d(TAG, "clip is null/empty (event=$eventType)")
+                return
+            }
 
-            val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+            val raw = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+            val text = raw.trim()
+            if (text.isEmpty()) return
 
-            // دقیقاً ۳۲ کاراکتر باشد و از قبل همان متن جایگزین نباشد
-            if (text.length == TARGET_LENGTH && text != REPLACEMENT) {
+            Log.d(TAG, "event=$eventType len=${text.length} head=${text.take(20)}")
+
+            if (matches(raw) && text != REPLACEMENT) {
                 cm.setPrimaryClip(ClipData.newPlainText("text", REPLACEMENT))
+                Log.i(TAG, "REPLACED (len=${text.length}) -> len=${REPLACEMENT.length}")
                 if (VIBRATE) vibrate()
             }
-        } catch (_: Throwable) {
-            // اگر گوشی اجازه نداد، بیصدا رد شو تا برنامه کرش نکند
+        } catch (t: Throwable) {
+            Log.w(TAG, "check failed: $t")
         } finally {
             handler.postDelayed({ removeOverlay() }, 50L)
         }
@@ -124,7 +132,6 @@ class ClipboardMonitorService : AccessibilityService() {
         }
     }
 
-    /** پنجرهی نامرئی ۰×۰ که نه دیده میشود و نه لمس را میگیرد */
     private fun addOverlay() {
         if (overlay != null) return
         val p = WindowManager.LayoutParams(
@@ -140,7 +147,8 @@ class ClipboardMonitorService : AccessibilityService() {
         try {
             wm.addView(v, p)
             overlay = v
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "addOverlay failed: $t")
         }
     }
 
@@ -167,6 +175,7 @@ class ClipboardMonitorService : AccessibilityService() {
 
     private fun cleanup() {
         instance = null
+        Log.i(TAG, "service disconnected")
         handler.removeCallbacksAndMessages(null)
         removeOverlay()
     }
