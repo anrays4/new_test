@@ -1,7 +1,10 @@
 package com.mini.replacer
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -13,14 +16,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/**
- * صفحهی سادهی برنامه: فقط وضعیت سرویس و یک دکمه برای رفتن به تنظیمات دسترسیپذیری.
- * هیچ پنجره یا اعلانی بعد از بستن برنامه باقی نمیماند؛ کار اصلی در ClipboardMonitorService است.
- */
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var toggle: Button
+    private lateinit var diag: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,15 +50,28 @@ class MainActivity : Activity() {
         }
         root.addView(toggle)
 
+        root.addView(Button(this).apply {
+            textSize = 16f
+            text = "تشخیص کلیپبورد"
+            setOnClickListener { runDiag() }
+        })
+
+        diag = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 30, 0, 0)
+            text = "برای دیدن طول متن کپیشده این دکمه را بزن"
+        }
+        root.addView(diag)
+
         setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        refresh() // وقتی از تنظیمات برگشتیم، وضعیت را بهروز کن
+        refresh()
     }
 
-    /** آیا سرویس دسترسیپذیری در تنظیمات گوشی روشن است؟ */
     private fun isEnabled(): Boolean {
         val list = Settings.Secure.getString(
             contentResolver,
@@ -72,7 +85,8 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         if (isEnabled()) {
-            status.text = "وضعیت: روشن ✅\nحالا هر متن ۳۲ کاراکتری خودکار جایگزین میشود."
+            status.text = "وضعیت: روشن ✅\nسرویس متصل است: ${ClipboardMonitorService.isRunning}\n" +
+                "متن ۳۲ کاراکتری خودکار جایگزین میشود."
             status.setTextColor(Color.parseColor("#1B5E20"))
             toggle.text = "خاموش کردن"
         } else {
@@ -82,9 +96,35 @@ class MainActivity : Activity() {
         }
     }
 
+    /** تشخیص: متن فعلی کلیپبورد را میخواند و میگوید چرا جایگزین نشده */
+    private fun runDiag() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip
+            if (clip == null || clip.itemCount == 0) {
+                diag.text = "کلیپبورد خالی است."
+                return
+            }
+            val raw = clip.getItemAt(0).coerceToText(this)?.toString() ?: ""
+            val t = raw.trim()
+            val out = StringBuilder()
+            out.append("طول متن: ${t.length}\n")
+            out.append("طول مجاز: ۳۲\n")
+            out.append("شرط جایگزینی: ${ClipboardMonitorService.matches(raw)}\n")
+            out.append("نمونه: «${t.take(40)}»")
+            diag.text = out
+
+            if (ClipboardMonitorService.matches(raw) && t != ClipboardMonitorService.replacementText()) {
+                cm.setPrimaryClip(ClipData.newPlainText("text", ClipboardMonitorService.replacementText()))
+                Toast.makeText(this, "جایگزین شد؛ حالا Paste کنید", Toast.LENGTH_SHORT).show()
+            }
+        } catch (t: Throwable) {
+            diag.text = "خطا: $t"
+        }
+    }
+
     private fun onToggleClick() {
         if (isEnabled()) {
-            // اندروید اجازه نمیدهد اپ خودش سرویس دسترسیپذیری را خاموش کند
             Toast.makeText(this, "در صفحه بعد Mini Replacer را خاموش کنید", Toast.LENGTH_SHORT).show()
         }
         try {
