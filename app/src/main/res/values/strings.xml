@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mini Replacer</string>
+    <!-- توضیحی که در صفحه تنظیمات دسترسیپذیری گوشی نشان داده میشود -->
+    <string name="access_desc">متنی که ۳۲ کاراکتر باشد را خودکار جایگزین میکند.</string>
+</resources>
