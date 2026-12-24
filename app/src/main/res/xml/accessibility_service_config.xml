@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- تنظیمات سرویس دسترسیپذیری:
-     فقط سه رویدادی که معمولاً بعد از «کپی کردن» رخ میدهند را میگیریم
-     تا باتری کم مصرف شود. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeViewTextSelectionChanged|typeNotificationStateChanged|typeWindowStateChanged"
+    android:accessibilityEventTypes="typeViewTextSelectionChanged|typeNotificationStateChanged|typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:notificationTimeout="100"
-    android:canRetrieveWindowContent="false"
+    android:canRetrieveWindowContent="true"
     android:description="@string/access_desc"
     android:settingsActivity="com.mini.replacer.MainActivity" />
